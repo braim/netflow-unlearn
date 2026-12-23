@@ -1,4 +1,6 @@
-# netflow-unlearning
+# netflow-unlearning 
+
+`Sigcom candidate for run in DGX Spark`
 
 Leave-one-domain-out machine unlearning on four standardized NetFlow (NF-v3) datasets, using an MLP and a numerical-feature Transformer. For every forgotten dataset it compares:
 
