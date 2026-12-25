@@ -1,7 +1,5 @@
 """End-to-end smoke test on tiny synthetic domains (implementation check only)."""
 
-from pathlib import Path
-
 import pandas as pd
 import pytest
 
@@ -24,4 +22,7 @@ def test_smoke_run(tmp_path):
     ]) == 0
     summary = pd.read_csv(run_dir / "summary.csv")
     assert len(summary) > 0
+    assert "retain_finetune_timed" in set(summary["method"])
+    assert (run_dir / "false_alarms" / "summary_aggregated.csv").exists()  # on by default
+    assert not (run_dir / "random_deletion").exists()  # off by default
     assert main(["report", str(run_dir)]) == 0

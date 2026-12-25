@@ -21,6 +21,7 @@ import torch
 from .config import ExperimentConfig, ModelConfig
 from .data import DomainSplit, prepare_data
 from .evaluation import (
+    audit_verdicts,
     classification_metrics,
     linear_cka,
     loss_membership_attack,
@@ -48,6 +49,7 @@ from .unlearning import (
     compute_domain_fisher_bank,
     run_canonical_ssd,
     run_dc_ssd,
+    run_retain_finetune,
     run_rollback_repair,
     run_scrub_r,
     ssd_threshold_preflight,
@@ -714,6 +716,27 @@ def run_experiment(config: ExperimentConfig, run_dir: str | Path | None = None) 
                                 device,
                                 _scenario_seed(seed, forget_domain, method),
                             )
+                    elif method in {"retain_finetune", "retain_finetune_timed"}:
+                        # Both share one seed, so the timed run is the plain
+                        # one continued for as long as SCRUB+R took.
+                        budget = (
+                            method_results["scrub_r"].elapsed_seconds
+                            if method == "retain_finetune_timed"
+                            else None
+                        )
+                        with ResourceMonitor(device) as method_monitor:
+                            result = run_retain_finetune(
+                                candidate,
+                                original_result.state_dict,
+                                forget_domain,
+                                prepared.domains,
+                                config.training,
+                                config.unlearning,
+                                device,
+                                _scenario_seed(seed, forget_domain, "retain_finetune"),
+                                time_budget_seconds=budget,
+                                method_label=method_label,
+                            )
                     elif method == "ssd_canonical":
                         if full_fisher is None:
                             raise RuntimeError("Canonical SSD full Fisher was not prepared")
@@ -1182,6 +1205,11 @@ def run_experiment(config: ExperimentConfig, run_dir: str | Path | None = None) 
                         and row["evaluation_domain"] in retained
                     ]
                     diagnostics = result.diagnostics
+                    retained_f1_gap = abs(
+                        retained_macro[method]["f1_attack"]
+                        - retained_macro["retrained"]["f1_attack"]
+                    )
+                    mia_auc_gap = abs(float(mia_lookup[method]["mia_auc_gap_to_retrained"]))
                     summary: dict[str, object] = {
                         **base,
                         "method": method,
@@ -1211,9 +1239,9 @@ def run_experiment(config: ExperimentConfig, run_dir: str | Path | None = None) 
                         "original_mia_auc": mia_lookup["original"]["mia_loss_auc"],
                         "method_mia_auc": mia_lookup[method]["mia_loss_auc"],
                         "retrained_mia_auc": mia_lookup["retrained"]["mia_loss_auc"],
-                        "method_abs_mia_auc_gap_from_retrained": abs(
-                            float(mia_lookup[method]["mia_auc_gap_to_retrained"])
-                        ),
+                        "method_abs_mia_auc_gap_from_retrained": mia_auc_gap,
+                        "method_abs_retained_f1_gap_from_retrained": retained_f1_gap,
+                        **audit_verdicts(mia_auc_gap, retained_f1_gap),
                         "method_forgotten_prediction_agreement_with_retrained": forgotten_similarity[
                             "prediction_agreement"
                         ],

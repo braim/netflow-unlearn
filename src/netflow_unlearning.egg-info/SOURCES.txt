@@ -1,3 +1,4 @@
+README.md
 pyproject.toml
 src/netflow_unlearning/__init__.py
 src/netflow_unlearning/__main__.py

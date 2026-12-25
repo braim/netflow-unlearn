@@ -31,4 +31,4 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["slow: end-to-end smoke run"]
+markers = ["slow: needs a complete tiny run"]

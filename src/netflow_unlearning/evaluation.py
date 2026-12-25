@@ -6,6 +6,19 @@ import numpy as np
 
 EPSILON = 1e-12
 
+# Named, numeric pass/fail bands for the audit verdict below. These replace a
+# single illustrative reference line with explicit thresholds on each axis,
+# so a method can pass a privacy audit while failing a utility audit (or vice
+# versa) instead of being judged by one plotted line. The three regimes are a
+# starting point, not a derived operating point: tighten or loosen them
+# against the bootstrap CI widths and seed-to-seed variance actually observed
+# for a given deployment before treating a verdict as a certification.
+AUDIT_TOLERANCE_REGIMES: dict[str, dict[str, float]] = {
+    "strict": {"mia_auc_gap": 0.01, "retained_f1_gap": 0.02},
+    "moderate": {"mia_auc_gap": 0.02, "retained_f1_gap": 0.05},
+    "loose": {"mia_auc_gap": 0.05, "retained_f1_gap": 0.10},
+}
+
 
 def classification_metrics(
     y_true: np.ndarray, probabilities: np.ndarray
@@ -119,6 +132,44 @@ def linear_cka(candidate_features: np.ndarray, gold_features: np.ndarray) -> flo
     if denominator <= 0.0:
         return float("nan")
     return float(np.clip(numerator / denominator, 0.0, 1.0))
+
+def _single_audit_verdict(absolute_gap: float, tolerance: float) -> str:
+    """Pass/fail a single axis against one explicit numeric tolerance."""
+
+    if not np.isfinite(absolute_gap):
+        return "undetermined"
+    return "pass" if absolute_gap <= tolerance else "fail"
+
+
+def audit_verdicts(
+    absolute_mia_auc_gap: float, absolute_retained_f1_gap: float
+) -> dict[str, str]:
+    """Categorical privacy/utility/overall verdicts under each tolerance regime.
+
+    A method that nearly matches the retrained reference's MIA AUC can still
+    collapse retained-domain utility; judging only the privacy axis would
+    call that a pass. Each regime therefore yields independent privacy and
+    utility verdicts, plus an overall verdict that fails if either axis
+    fails (or is undetermined if either axis has a non-finite gap).
+    """
+
+    verdicts: dict[str, str] = {}
+    for regime, tolerances in AUDIT_TOLERANCE_REGIMES.items():
+        privacy = _single_audit_verdict(absolute_mia_auc_gap, tolerances["mia_auc_gap"])
+        utility = _single_audit_verdict(
+            absolute_retained_f1_gap, tolerances["retained_f1_gap"]
+        )
+        if "undetermined" in (privacy, utility):
+            overall = "undetermined"
+        elif privacy == "pass" and utility == "pass":
+            overall = "pass"
+        else:
+            overall = "fail"
+        verdicts[f"audit_privacy_{regime}"] = privacy
+        verdicts[f"audit_utility_{regime}"] = utility
+        verdicts[f"audit_overall_{regime}"] = overall
+    return verdicts
+
 
 def matched_membership_indices(
     member_labels: np.ndarray,
@@ -529,6 +580,29 @@ def loss_membership_attack(
         nonmember_probs, fixed_fpr, seed + 271, member_groups, nonmember_groups,
     ))
     return result
+
+
+def membership_auc(
+    member_labels: np.ndarray,
+    member_probabilities: np.ndarray,
+    nonmember_labels: np.ndarray,
+    nonmember_probabilities: np.ndarray,
+) -> float:
+    """AUC of the loss attack on already selected rows, without intervals."""
+
+    from sklearn.metrics import roc_auc_score
+
+    def negative_loss(labels: np.ndarray, probabilities: np.ndarray) -> np.ndarray:
+        return np.log(
+            np.clip(probabilities[np.arange(len(labels)), labels], EPSILON, 1.0)
+        )
+
+    scores = np.concatenate([
+        negative_loss(member_labels, member_probabilities),
+        negative_loss(nonmember_labels, nonmember_probabilities),
+    ])
+    membership = np.repeat([1, 0], [len(member_labels), len(nonmember_labels)])
+    return float(roc_auc_score(membership, scores))
 
 
 def paired_loss_mia_auc_gap(

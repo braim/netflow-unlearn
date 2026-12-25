@@ -29,17 +29,52 @@ MODES = ("smoke", "quick", "full")
 
 DEFAULT_METHODS = [
     "rollback_repair",
+    "retain_finetune",
     "ssd_canonical",
     "dc_ssd_no_contrast",
     "dc_ssd_no_class_balance",
     "dc_ssd",
     "scrub_r",
+    "retain_finetune_timed",
 ]
 DEFAULT_SEEDS = [42, 1337, 2026]  # full mode requires at least three seeds
 DEFAULT_SAMPLE_ROWS_PER_DATASET = 2_000_000  # fixed uniform cap, not "all rows"
 DEFAULT_SSD_ALPHA_SWEEP = [1.0, 2.0, 3.0, 5.0]  # each its own canonical-SSD row
 DEFAULT_SCRUB_LR_SWEEP = [1e-4, 1e-3]  # stable sweep around the published 5e-4
 DEFAULT_OUTPUT_DIR = "artifacts/netflow_unlearning"
+
+# Optional stages that extend a finished run, cheapest first. The first two only
+# measure saved models, so they run by default; the others are opt-in.
+EXTRAS = ("false-alarms", "retrain-noise", "weight-tests", "random-deletion")
+DEFAULT_EXTRAS = EXTRAS[:2]
+
+# "paper" reproduces the published 8.8k-17.0k-parameter models exactly.
+# "large" is a deliberately costlier capacity point: retraining it from
+# scratch is the thing approximate unlearning is supposed to be worth
+# avoiding, whereas the paper-scale models retrain in roughly a minute on a
+# single GPU (the exact complaint in both prior-venue reviews). Pick "large"
+# to make the retraining-cost baseline non-trivial; "paper" to reproduce the
+# existing results unchanged.
+MODEL_SCALES: dict[str, dict[str, object]] = {
+    "paper": {
+        "latent_dim": 32,
+        "mlp_hidden_dims": [128, 64],
+        "dropout": 0.10,
+        "nft_d_token": 16,
+        "nft_heads": 4,
+        "nft_layers": 2,
+        "nft_ffn_factor": 4,
+    },
+    "large": {
+        "latent_dim": 256,
+        "mlp_hidden_dims": [1024, 512, 256],
+        "dropout": 0.10,
+        "nft_d_token": 128,
+        "nft_heads": 8,
+        "nft_layers": 6,
+        "nft_ffn_factor": 4,
+    },
+}
 
 # (name, file_pattern inside data_dir, Kaggle slug)
 REAL_DATASETS = [
@@ -64,9 +99,12 @@ def make_real_config(
     device: str = "auto",
     save_predictions: bool = False,
     csv_encoding: str = "utf-8",
+    model_scale: str = "paper",
 ) -> ExperimentConfig:
     """Strict ("full") configuration for the four NF-v3 datasets."""
 
+    if model_scale not in MODEL_SCALES:
+        raise ValueError(f"model_scale must be one of {sorted(MODEL_SCALES)}, got {model_scale!r}")
     data_dir = Path(data_dir).expanduser().resolve()
     datasets = [
         DatasetConfig(
@@ -101,13 +139,7 @@ def make_real_config(
         ),
         models=ModelConfig(
             architectures=["mlp", "numerical_feature_transformer"],
-            latent_dim=32,
-            mlp_hidden_dims=[128, 64],
-            dropout=0.10,
-            nft_d_token=16,
-            nft_heads=4,
-            nft_layers=2,
-            nft_ffn_factor=4,
+            **MODEL_SCALES[model_scale],
         ),
         training=TrainingConfig(
             epochs=20,

@@ -73,6 +73,9 @@ def make_synthetic_config(
             frame["label"] = labels.astype(bool)
         else:
             frame["Label"] = np.where(labels == 1, "DDoS", "Normal")
+        if domain_index < 3:  # the last domain has no attack names on purpose
+            names_by_protocol = np.array(["Benign", "Benign", "DoS", "Scanning"])
+            frame["Attack"] = names_by_protocol[protocol]
         path = data_dir / f"{name}.csv"
         frame.to_csv(path, index=False)
         specs.append(DatasetConfig(name=name, path=str(path), sample_rows=None))

@@ -30,6 +30,20 @@ def run_experiment(*args, **kwargs):
     return _run(*args, **kwargs)
 
 
+def run_extras(*args, **kwargs):
+    """Lazy wrapper around :func:`netflow_unlearning.extras.run_extras`."""
+    from .extras import run_extras as _run
+
+    return _run(*args, **kwargs)
+
+
+def run_sequential(*args, **kwargs):
+    """Lazy wrapper around :func:`netflow_unlearning.sequential.run_sequential`."""
+    from .sequential import run_sequential as _run
+
+    return _run(*args, **kwargs)
+
+
 __all__ = [
     "PUBLIC_V3_MODEL_FEATURES",
     "AttackConfig",
@@ -44,4 +58,6 @@ __all__ = [
     "make_real_config",
     "make_synthetic_config",
     "run_experiment",
+    "run_extras",
+    "run_sequential",
 ]

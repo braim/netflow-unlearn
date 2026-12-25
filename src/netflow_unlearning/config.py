@@ -288,11 +288,13 @@ class UnlearningConfig:
     methods: list[str] = field(
         default_factory=lambda: [
             "rollback_repair",
+            "retain_finetune",
             "ssd_canonical",
             "dc_ssd_no_contrast",
             "dc_ssd_no_class_balance",
             "dc_ssd",
             "scrub_r",
+            "retain_finetune_timed",
         ]
     )
 
@@ -301,6 +303,15 @@ class UnlearningConfig:
     repair_epochs: int = 2
     repair_fraction: float = 0.25
     repair_learning_rate: float = 2e-3
+
+    # Simplest possible alternative: plain supervised fine-tuning on the
+    # retain set, no forget access at all. Every more sophisticated method
+    # above must earn its complexity against this baseline. The separate
+    # method ``retain_finetune_timed`` ignores the epoch count and trains for
+    # as long as SCRUB+R took on the same deletion.
+    retain_finetune_epochs: int = 2
+    retain_finetune_fraction: float = 1.0
+    retain_finetune_learning_rate: float = 1e-3
 
     # Fisher estimator shared by canonical SSD and DC-SSD.
     fisher_batch_size: int = 64
@@ -350,11 +361,13 @@ class UnlearningConfig:
     def validate(self) -> None:
         allowed = {
             "rollback_repair",
+            "retain_finetune",
             "ssd_canonical",
             "dc_ssd_no_contrast",
             "dc_ssd_no_class_balance",
             "dc_ssd",
             "scrub_r",
+            "retain_finetune_timed",
         }
         if not self.methods:
             raise ValueError("At least one unlearning method must be enabled")
@@ -363,6 +376,10 @@ class UnlearningConfig:
         unknown = set(self.methods) - allowed
         if unknown:
             raise ValueError(f"Unknown unlearning methods: {sorted(unknown)}")
+        if "retain_finetune_timed" in self.methods and "scrub_r" not in self.methods:
+            raise ValueError(
+                "retain_finetune_timed copies the running time of scrub_r; enable both"
+            )
         if self.rollback_scale < 0:
             raise ValueError("rollback_scale must be non-negative")
         if self.repair_epochs < 0:
@@ -371,6 +388,12 @@ class UnlearningConfig:
             raise ValueError("repair_fraction must be in (0, 1]")
         if self.repair_learning_rate <= 0:
             raise ValueError("repair_learning_rate must be positive")
+        if self.retain_finetune_epochs < 0:
+            raise ValueError("retain_finetune_epochs must be >= 0")
+        if not 0 < self.retain_finetune_fraction <= 1:
+            raise ValueError("retain_finetune_fraction must be in (0, 1]")
+        if self.retain_finetune_learning_rate <= 0:
+            raise ValueError("retain_finetune_learning_rate must be positive")
         if self.fisher_batch_size < 1 or self.fisher_epsilon <= 0:
             raise ValueError("Fisher batch size and epsilon must be positive")
         if min(
@@ -429,10 +452,14 @@ class UnlearningConfig:
             raise ValueError("scrub_lr_decay_factor must be in (0, 1]")
 
     def expanded_methods(self) -> list[tuple[str, str, dict[str, float]]]:
-        """Return (label, base_method, overrides) including sweep variants."""
+        """Return (label, base_method, overrides) including sweep variants.
+
+        Time-matched fine-tuning always comes last: it needs SCRUB+R's time.
+        """
 
         expanded: list[tuple[str, str, dict[str, float]]] = []
-        for method in self.methods:
+        ordered = sorted(self.methods, key=lambda name: name == "retain_finetune_timed")
+        for method in ordered:
             expanded.append((method, method, {}))
             if method == "ssd_canonical":
                 for alpha in self.ssd_alpha_sweep:

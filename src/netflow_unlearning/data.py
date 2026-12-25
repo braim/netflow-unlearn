@@ -20,6 +20,8 @@ from .config import DataConfig, DatasetConfig
 
 SUPPORTED_SUFFIXES = {".csv", ".parquet", ".pq"}
 LABEL_ALIASES = ("LABEL", "BINARY_LABEL", "TARGET", "CLASS")
+ATTACK_NAME_COLUMNS = ("ATTACK", "ATTACK_CAT", "ATTACK_CATEGORY")
+UNNAMED_ATTACK = "unspecified"
 BENIGN_TOKENS = {
     "0",
     "benign",
@@ -353,6 +355,24 @@ def _binary_labels(
     return labels[valid_mask], valid_mask
 
 
+def _attack_names(
+    frame: pd.DataFrame, labels: np.ndarray
+) -> tuple[list[str], np.ndarray] | None:
+    """Attack names and one code per flow (-1 = benign); None if unnamed."""
+
+    column = next((name for name in ATTACK_NAME_COLUMNS if name in frame), None)
+    if column is None or pd.api.types.is_numeric_dtype(frame[column]):
+        return None
+    names = frame[column].astype(str).str.strip()
+    unnamed = frame[column].isna() | names.str.lower().isin(BENIGN_TOKENS)
+    names = names.mask(unnamed, UNNAMED_ATTACK)
+    attacks = labels == 1
+    codes = np.full(len(frame), -1, dtype=np.int16)
+    found, known = pd.factorize(names[attacks], sort=True)
+    codes[attacks] = found
+    return [str(name) for name in known], codes
+
+
 def _numeric_features(
     frame: pd.DataFrame,
     label_column: str,
@@ -460,6 +480,19 @@ class DomainSplit:
 
 
 @dataclass
+class AttackNames:
+    """Attack name of each training and test flow, as positions in ``names``.
+
+    Benign flows are -1. This is only for reporting results per attack; no
+    model, method or threshold ever uses it.
+    """
+
+    names: list[str]
+    train: np.ndarray
+    test: np.ndarray
+
+
+@dataclass
 class PreparedData:
     domains: dict[str, DomainSplit]
     common_features: list[str]
@@ -472,6 +505,7 @@ class PreparedData:
     feature_duplicates_removed: dict[str, int] = field(default_factory=dict)
     feature_overlap: dict[str, dict[str, float]] = field(default_factory=dict)
     split_rate_gaps: dict[str, dict[str, float]] = field(default_factory=dict)
+    attack_names: dict[str, AttackNames] = field(default_factory=dict)
 
     @property
     def input_dim(self) -> int:
@@ -789,6 +823,8 @@ def prepare_data(
     labels_by_domain: dict[str, np.ndarray] = {}
     groups_by_domain: dict[str, np.ndarray] = {}
     record_ids_by_domain: dict[str, np.ndarray] = {}
+    attacks_by_domain: dict[str, tuple[list[str], np.ndarray]] = {}
+    attack_names: dict[str, AttackNames] = {}
     source_files: dict[str, list[str]] = {}
     rows_observed: dict[str, int] = {}
     source_metadata: dict[str, list[dict[str, object]]] = {}
@@ -852,6 +888,9 @@ def prepare_data(
         labels_by_domain[spec.name] = labels
         groups_by_domain[spec.name] = groups
         record_ids_by_domain[spec.name] = record_ids
+        attacks = _attack_names(raw, labels)
+        if attacks is not None:
+            attacks_by_domain[spec.name] = attacks
         source_files[spec.name] = [str(path) for path in files]
         rows_observed[spec.name] = observed
         source_metadata[spec.name] = _source_file_metadata(
@@ -896,6 +935,7 @@ def prepare_data(
         # sample_fingerprint_sha256. They remain stable even if feature-level
         # duplicates are removed before the train/validation/test split.
         sample_positions = np.arange(len(values), dtype=np.int64)
+        keep = np.ones(len(values), dtype=bool)
         if config.drop_feature_duplicates:
             key_frame = pd.DataFrame(values)
             key_frame["__label__"] = labels
@@ -929,6 +969,12 @@ def prepare_data(
                 config.train_fraction,
                 config.validation_fraction,
                 seed=_domain_seed(config.seed, spec.name, "data-split"),
+            )
+        if spec.name in attacks_by_domain:
+            names, codes = attacks_by_domain[spec.name]
+            codes = codes[keep]
+            attack_names[spec.name] = AttackNames(
+                names, codes[train_idx], codes[test_idx]
             )
         fingerprinted_sample_positions[spec.name] = {
             "train": sample_positions[train_idx],
@@ -1035,6 +1081,7 @@ def prepare_data(
         feature_duplicates_removed=feature_duplicates_removed,
         feature_overlap=feature_overlap,
         split_rate_gaps=split_rate_gaps,
+        attack_names=attack_names,
     )
 
     if output_dir is not None:

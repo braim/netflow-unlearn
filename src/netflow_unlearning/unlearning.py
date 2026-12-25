@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 import time
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -117,8 +118,13 @@ def run_rollback_repair(
     config: UnlearningConfig,
     device: torch.device,
     seed: int,
+    repair_deltas: DomainDeltas | None = None,
 ) -> MethodResult:
-    """Run the earlier amnesiac rollback as a documented negative baseline."""
+    """Run the earlier amnesiac rollback as a documented negative baseline.
+
+    Pass an empty ``repair_deltas`` to log each repair update by domain. Without
+    it a later deletion could not undo what this repair learned from its domain.
+    """
 
     if forget_domain not in domain_deltas:
         raise KeyError(f"No logged updates for forgotten domain {forget_domain!r}")
@@ -149,7 +155,7 @@ def run_rollback_repair(
         optimization_started = time.perf_counter()
         for epoch in range(1, config.repair_epochs + 1):
             model.train()
-            for _, x_np, y_np, batch_seed in iter_domain_batches(
+            for batch_domain, x_np, y_np, batch_seed in iter_domain_batches(
                 domains,
                 retained,
                 batch_size=training_config.batch_size,
@@ -169,7 +175,20 @@ def run_rollback_repair(
                     nn.utils.clip_grad_norm_(
                         model.parameters(), training_config.gradient_clip_norm
                     )
+                before = (
+                    {name: p.detach().clone() for name, p in model.named_parameters()}
+                    if repair_deltas is not None
+                    else {}
+                )
                 optimizer.step()
+                if repair_deltas is not None:
+                    with torch.no_grad():
+                        logged = repair_deltas.setdefault(batch_domain, {})
+                        for name, parameter in model.named_parameters():
+                            update = parameter.detach() - before[name]
+                            logged[name] = (
+                                logged[name].add_(update) if name in logged else update
+                            )
                 optimizer_steps += 1
                 samples_seen += len(y)
         synchronize(device)
@@ -211,6 +230,144 @@ def run_rollback_repair(
         temporary_storage_bytes=sum(
             state_nbytes(state) for state in domain_deltas.values()
         ),
+        diagnostics=diagnostics,
+    )
+
+
+def run_retain_finetune(
+    model: nn.Module,
+    original_state: Mapping[str, torch.Tensor],
+    forget_domain: str,
+    domains: Mapping[str, DomainSplit],
+    training_config: TrainingConfig,
+    config: UnlearningConfig,
+    device: torch.device,
+    seed: int,
+    *,
+    time_budget_seconds: float | None = None,
+    max_steps: int | None = None,
+    method_label: str = "retain_finetune",
+) -> MethodResult:
+    """Continue supervised training on the retain set only; never touches D_f.
+
+    This is the simplest possible alternative to every other method here: no
+    forget-side loss term, no logged updates, no Fisher estimate. It exists
+    because the other methods' sophistication is only interesting if it beats
+    this baseline, not merely retraining from scratch.
+
+    With ``time_budget_seconds`` it trains for that long instead of for the
+    configured epochs. The number of steps then depends on the machine, so it
+    is recorded; passing it as ``max_steps`` repeats the run exactly.
+    """
+
+    retained = [name for name in domains if name != forget_domain]
+    if not retained:
+        raise ValueError("Retain-only fine-tuning needs at least one retained domain")
+    seed_everything(seed)
+    load_state_dict(model, original_state)
+    model.to(device)
+
+    optimizer = make_optimizer(
+        model.parameters(),
+        training_config,
+        learning_rate=config.retain_finetune_learning_rate,
+    )
+    criterion = nn.CrossEntropyLoss(
+        weight=fixed_class_weights(training_config, device)
+    )
+
+    optimizer_steps = 0
+    samples_seen = 0
+    epochs_started = 0
+    limited = time_budget_seconds is not None or max_steps is not None
+    synchronize(device)
+    started = time.perf_counter()
+
+    def used_up() -> bool:
+        if max_steps is not None and optimizer_steps >= max_steps:
+            return True
+        return (
+            time_budget_seconds is not None
+            and time.perf_counter() - started >= time_budget_seconds
+        )
+
+    for epoch in (
+        itertools.count(1) if limited else range(1, config.retain_finetune_epochs + 1)
+    ):
+        if limited and used_up():
+            break
+        epochs_started = epoch
+        model.train()
+        for _, x_np, y_np, batch_seed in iter_domain_batches(
+            domains,
+            retained,
+            batch_size=training_config.batch_size,
+            seed=seed + epoch * 1_000_153,
+            sampling=training_config.domain_sampling,
+            fraction=config.retain_finetune_fraction,
+        ):
+            torch.manual_seed(batch_seed)
+            if torch.cuda.is_available():
+                torch.cuda.manual_seed_all(batch_seed)
+            x = torch.from_numpy(x_np).to(device)
+            y = torch.from_numpy(y_np).long().to(device)
+            optimizer.zero_grad(set_to_none=True)
+            loss = criterion(model(x), y)
+            loss.backward()
+            if training_config.gradient_clip_norm > 0:
+                nn.utils.clip_grad_norm_(
+                    model.parameters(), training_config.gradient_clip_norm
+                )
+            optimizer.step()
+            optimizer_steps += 1
+            samples_seen += len(y)
+            if limited and used_up():
+                break
+    synchronize(device)
+    elapsed = time.perf_counter() - started
+    state = cpu_state_dict(model)
+
+    if config.retain_finetune_fraction >= 1.0:  # each epoch visits every row
+        unique_retain = sum(len(domains[name].y_train) for name in retained)
+    else:
+        finetune_indices: dict[str, set[int]] = {name: set() for name in retained}
+        for epoch in range(1, epochs_started + 1):
+            epoch_seed = seed + epoch * 1_000_153
+            for name in retained:
+                rng = np.random.default_rng(
+                    _stable_seed(epoch_seed, "rows", name, config.retain_finetune_fraction)
+                )
+                selected = _stratified_fraction_indices(
+                    domains[name].y_train, config.retain_finetune_fraction, rng
+                )
+                finetune_indices[name].update(int(index) for index in selected)
+        unique_retain = sum(len(indices) for indices in finetune_indices.values())
+    unique_retain = min(unique_retain, samples_seen)
+
+    diagnostics: dict[str, object] = {
+        "protocol": "retain-only supervised fine-tuning (no forget access, no caches)",
+        "repair_epochs": config.retain_finetune_epochs,
+        "repair_fraction": config.retain_finetune_fraction,
+        "learning_rate": config.retain_finetune_learning_rate,
+        **_parameter_change_diagnostics(original_state, state),
+    }
+    if limited:
+        rows = sum(len(domains[name].y_train) for name in retained)
+        diagnostics.update({
+            "protocol": "retain-only fine-tuning for as long as SCRUB+R took",
+            "repair_epochs": samples_seen / (rows * config.retain_finetune_fraction),
+            "time_budget_seconds": time_budget_seconds,
+        })
+    return MethodResult(
+        method=method_label,
+        state_dict=state,
+        elapsed_seconds=elapsed,
+        optimization_seconds=elapsed,
+        optimizer_steps=optimizer_steps,
+        gradient_sample_exposures=samples_seen,
+        unique_forget_samples=0,
+        unique_retain_samples=unique_retain,
+        temporary_storage_bytes=0,
         diagnostics=diagnostics,
     )
 
@@ -462,17 +619,16 @@ def _apply_ssd_rule(
             # Match the published SSD update exactly on selected coordinates.
             # Selection guarantees ``forget > 0``, so no stabilizing epsilon is
             # needed in the actual dampening ratio.  Unselected coordinates stay 1.
-            factor = torch.ones_like(forget)
-            factor[selected] = torch.clamp(
-                dampening_lambda * reference[selected] / forget[selected],
-                min=0.0,
-                max=1.0,
+            # Indexing with the mask instead reads and writes wrong positions on
+            # some Mac GPUs (seen with torch 2.2.2), so torch.where is used.
+            factor = torch.where(
+                selected,
+                torch.clamp(dampening_lambda * reference / forget, min=0.0, max=1.0),
+                torch.ones_like(forget),
             )
             before = parameter.detach().clone()
-            # Boolean advanced indexing returns a copy in PyTorch, so explicit
-            # assignment is required for the dampening to reach the parameter.
-            parameter[selected] = (
-                parameter[selected] * factor[selected].to(parameter.dtype)
+            parameter.copy_(
+                torch.where(selected, before * factor.to(parameter.dtype), before)
             )
             changed = selected & (parameter != before)
             count = int(selected.sum().item())
@@ -490,7 +646,7 @@ def _apply_ssd_rule(
             reference_parts.append(reference.detach().cpu().reshape(-1))
             forget_parts.append(forget.detach().cpu().reshape(-1))
             if count:
-                factors_for_summary.append(factor[selected].detach().cpu().reshape(-1))
+                factors_for_summary.append(factor.cpu()[selected.cpu()])
 
     ratios = torch.cat(ratios_for_summary)
     finite_ratios = ratios[torch.isfinite(ratios)]
@@ -1057,3 +1213,75 @@ def run_scrub_r(
         history=history,
         diagnostics=diagnostics,
     )
+
+
+# Which cached Fisher information each dampening method needs.
+FISHER_KINDS = {
+    "ssd_canonical": "full",
+    "dc_ssd": "balanced",
+    "dc_ssd_no_contrast": "balanced",
+    "dc_ssd_no_class_balance": "empirical",
+}
+
+
+def prepare_fisher(
+    kind: str,
+    model: nn.Module,
+    domains: Mapping[str, DomainSplit],
+    config: UnlearningConfig,
+    device: torch.device,
+) -> tuple[FisherEstimate | dict[str, FisherEstimate], float]:
+    """Compute one kind of Fisher cache over ``domains``; also return its cost."""
+
+    names = list(domains)
+    if kind == "full":
+        estimate = compute_diagonal_fisher(
+            model, domains, names, config.fisher_batch_size, device
+        )
+        return estimate, estimate.elapsed_seconds
+    bank, details = compute_domain_class_fisher_bank(
+        model, domains, names, config.fisher_batch_size, device,
+        class_balanced=(kind == "balanced"),
+    )
+    return bank, float(details["elapsed_seconds"])
+
+
+def run_method(
+    method: tuple[str, str, Mapping[str, float]],
+    new_model: Callable[[], nn.Module],
+    state: Mapping[str, torch.Tensor],
+    forget_domain: str,
+    domains: Mapping[str, DomainSplit],
+    training_config: TrainingConfig,
+    config: UnlearningConfig,
+    device: torch.device,
+    seed: int,
+    fisher: FisherEstimate | dict[str, FisherEstimate] | None = None,
+) -> MethodResult:
+    """Run one ``expanded_methods`` entry that needs no logged training updates."""
+
+    label, base, overrides = method
+    if base == "retain_finetune":
+        return run_retain_finetune(
+            new_model(), state, forget_domain, domains, training_config, config,
+            device, seed,
+        )
+    if base == "ssd_canonical":
+        return run_canonical_ssd(
+            new_model(), state, fisher, forget_domain, domains, config, device,
+            alpha=overrides.get("alpha"), method_label=label,
+        )
+    if base in FISHER_KINDS:
+        return run_dc_ssd(
+            new_model(), state, fisher, forget_domain, config, device,
+            method_label=label,
+            class_balanced=(base != "dc_ssd_no_class_balance"),
+            contrastive=(base != "dc_ssd_no_contrast"),
+        )
+    if base == "scrub_r":
+        return run_scrub_r(
+            new_model(), new_model(), state, forget_domain, domains, training_config,
+            config, device, seed,
+            learning_rate=overrides.get("learning_rate"), method_label=label,
+        )
+    raise ValueError(f"{label} cannot be run here")
