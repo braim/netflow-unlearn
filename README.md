@@ -17,6 +17,8 @@ Per-method results are also judged against explicit numeric privacy/utility audi
 
 This package started as the notebook `Copy_for_exec_MLP_NumericalFeatureTransformer_Unlearning_2M.ipynb`. The notebook is still in the repo and explains the methods in more detail.
 
+What has and has not been run on the real datasets is tracked in [EXPERIMENTS.md](EXPERIMENTS.md), with the command for each experiment.
+
 ## Install
 
 ```bash
@@ -47,7 +49,7 @@ netflow-unlearn run --mode smoke
 netflow-unlearn run --mode full --data-dir datasets --output-dir artifacts/netflow_unlearning
 ```
 
-The code looks in `--data-dir` first. If the files aren't there it downloads them from Kaggle, unless you pass `--no-kaggle`. Other useful flags: `--seeds`, `--methods`, `--sample-rows` (0 removes the cap), `--device {auto,cpu,cuda,mps}`, `--model-scale {paper,large}` (`large` is ~45-140x more parameters, for making retraining cost non-trivial), `--dry-run`. See `netflow-unlearn run --help`.
+The code looks in `--data-dir` first. If the files aren't there it downloads them from Kaggle, unless you pass `--no-kaggle`. Other useful flags: `--seeds`, `--methods`, `--sample-rows` (0 removes the cap), `--device {auto,cpu,cuda,mps}`, `--model-scale {paper,large}` (`paper`, the small published size, is the default; `large` has 46 times (MLP) and 141 times (Transformer) more weights and checks that findings do not depend on tiny models), `--dry-run`. See `netflow-unlearn run --help`. Before it starts, a run prints its model size and everything it leaves out.
 
 Each run goes into a new timestamped folder, so existing results are never overwritten. To print the main tables of a run:
 
@@ -57,12 +59,14 @@ netflow-unlearn report artifacts/netflow_unlearning/run_YYYYMMDDTHHMMSSZ
 
 ### Extra measurements and controls
 
-Four optional stages extend a finished run. They read its saved models, write only to their own folder inside the run, and never change the main results. Two run automatically after `netflow-unlearn run`; the other two are off until you ask for them.
+Six optional stages extend a finished run. They read its saved models, write only to their own folder inside the run, and never change the main results. Two run automatically after `netflow-unlearn run`; the other four are off until you ask for them.
 
 | name | question it answers | default | extra time* | look at first |
 |---|---|---|---|---|
 | `false-alarms` | How many attacks are caught when false alarms are held at 1% or 0.1%? | on | 15–30 min | `false_alarms/summary_aggregated.csv` |
 | `retrain-noise` | Is a method further from retraining than two retrainings are from each other? | on | minutes | `retrain_noise/method_vs_noise.csv` |
+| `sum-detector` | What does a detector cost that a network can leave exactly? | off | 0.5–1 h | `sum_detector/summary_aggregated.csv` |
+| `separate-models` | Would one model per network do just as well? | off | minutes after the sequential stage, otherwise ~0.5 h per seed | `separate_models/summary_aggregated.csv` |
 | `weight-tests` | Why does dampening weights hurt the networks that stay? | off | 1–2 h | `weight_tests/weight_tests_aggregated.csv` |
 | `random-deletion` | Is deleting a whole network harder than deleting as many random flows? | off | ~17 h | `random_deletion/whole_vs_control_aggregated.csv` |
 
@@ -79,6 +83,14 @@ Or choose them up front with `netflow-unlearn run --mode full --extras all` (or 
 **`false-alarms`.** The cutoff is set on benign validation flows and measured on test flows. With `own@1%` every remaining network sets its own cutoff; `shared@1%` is one cutoff for all of them, and the only one possible for the deleted network. Rows also give false alerts per million benign flows, recall averaged over attack types, and recall on rare attacks (under 1% of a network's training attacks). Networks with too few benign flows to set or measure the rate (fewer than 10 expected alarms) are left out of the averages; this affects BoT-IoT, which has almost no benign flows. Per-attack results need an `Attack` column in the dataset.
 
 **`retrain-noise`.** `times_natural_difference` divides a method's distance from retraining by the distance between two retrained models with different seeds. Around 1 or below means the method is as close as a second retraining would be. It needs at least two seeds, so quick mode skips it.
+
+**`sum-detector`.** Builds a second kind of detector, whose training is a sum over networks. The flows of each network are added up in one table, and the detector is the solution of one linear system in the total. A network leaves by subtracting its table. Tables hold whole numbers, so what remains is bit for bit what the other networks alone would give; the stage builds it again from the flows and compares checksums (`departures.csv`). It runs on the CPU.
+
+`summary_aggregated.csv` puts it next to the neural networks, on the same flows and with the same rules as `false-alarms`. `*_vs_mlp` and `*_vs_transformer` are differences from that neural network retrained without the same data. `unseen_attack_recall` covers only attack types that are missing from a network's own training flows, so only other networks could have taught them. The result to quote is `after-departure`; its settings were fixed on NF-v1 data before any NF-v3 flow was used. The two rows with other sizes show what the number of random units changes. `own-table-only` is each network alone, so it shows what sharing adds. `own-or-shared` raises an alarm if either finds a flow unusual, within one false-alarm budget; it has no usual cutoff, so no F1. `by_group.csv` has every possible set of networks, for more than one departure.
+
+Two limits: a table is not anonymous, and whoever holds the total from before and after a departure can compute the table of the network that left.
+
+**`separate-models`.** If every network had a model of its own, a network could leave by deleting it, and nothing would have to be unlearned. This stage shows where a shared model is worth its trouble. In the row `own-model-only`, every network is watched by a model trained on its own flows alone, with the same recipe and initial weights. The columns are those of `sum-detector`; `unseen_attack_recall` and `by_network_aggregated.csv` say the most. The models are read from `sequential/` if that stage has run, and trained here otherwise (`training.csv` says which).
 
 **`weight-tests`.** Runs on DC-SSD and on canonical SSD at the same threshold. `shuffled` dampens equally many weights, equally strongly, but randomly chosen ones. `protect_shared` leaves alone the chosen weights that matter most to the remaining networks; compare it with `protect_random`, which spares equally many random ones. `restore_layer` puts back one layer at a time. Always read recovered F1 next to `forgotten_js_from_retrained`: recovery that only undoes the deletion explains nothing.
 
@@ -144,12 +156,14 @@ result_dir = run_experiment(config)
 | `evaluation.py` | 7. Utility, counterfactual similarity, membership audits |
 | `resources.py` | 8. Resource monitoring |
 | `experiment.py` | 9. Full leave-one-domain-out orchestration (`run_experiment`) |
-| `stage.py` | not in the notebook, like the next six: shared parts of the optional stages |
+| `stage.py` | not in the notebook, like the next eight: shared parts of the optional stages |
 | `false_alarms.py` | attacks caught at a fixed false-alarm rate |
 | `retrain_noise.py` | differences between retrained models |
+| `sum_detector.py` | a detector that a network can leave exactly |
+| `separate_models.py` | one model per network instead of a shared one |
 | `weight_tests.py` | why dampening weights hurts |
 | `random_deletion.py` | whole-network deletion versus random deletions |
-| `extras.py` | runs the four stages above (`run_extras`) |
+| `extras.py` | runs the six stages above (`run_extras`) |
 | `sequential.py` | deletions that arrive one after another (`run_sequential`) |
 | `synthetic.py` | 10. Tiny synthetic domains for the smoke test |
 | `presets.py` | 11. "Edit the run here" — smoke / quick / full configs |

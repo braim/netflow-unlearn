@@ -180,6 +180,29 @@ def test_command_line_checks_extras_before_running(capsys):
             main(bad)
 
 
+def test_a_run_prints_its_model_size_and_what_it_leaves_out(capsys):
+    def printed(*options):
+        assert main(["run", "--mode", "full", "--dry-run", *options]) == 0
+        before, after = capsys.readouterr().out.split("NOT included in this command:")
+        return before, [line for line in after.splitlines() if line.startswith("  - ")]
+
+    before, missing = printed()
+    assert "Model size: paper" in before
+    assert len(missing) == 6
+    for option in ("--model-scale large", "--extras sum-detector", "--extras separate-models",
+                   "--extras weight-tests", "--extras random-deletion", "--sequential"):
+        assert any(f"({option})" in line for line in missing)
+
+    before, missing = printed(
+        "--model-scale", "large", "--extras", "all", "--sequential", "--methods", "scrub_r", "dc_ssd"
+    )
+    assert "Model size: large" in before
+    assert len(missing) == 3
+    assert "(--model-scale paper)" in missing[0]
+    assert "--controls random class-matched conversations" in missing[1]
+    assert "retain_finetune" in missing[2] and "scrub_r" not in missing[2]
+
+
 @pytest.mark.slow
 def test_a_failing_stage_does_not_stop_the_others(finished, tmp_path, monkeypatch, capsys):
     for name in ("completed.json", "resolved_config.json"):
@@ -346,7 +369,7 @@ def test_timed_finetuning_is_reproducible_and_continues_the_plain_one(finished):
 @pytest.mark.slow
 def test_finished_stages_are_kept_and_interrupted_ones_continue(finished, results, capsys):
     assert main(["extras", str(finished), "all"]) == 0
-    assert capsys.readouterr().out.count("already complete, skipped") == 4
+    assert capsys.readouterr().out.count("already complete, skipped") == 6
     assert main(["report", str(finished)]) == 0
 
     before = results("random_deletion/by_deletion")

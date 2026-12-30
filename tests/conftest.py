@@ -9,11 +9,21 @@ import sklearn.linear_model  # noqa: F401
 import sklearn.metrics  # noqa: F401
 
 import netflow_unlearning.experiment
-from netflow_unlearning import make_config
+from netflow_unlearning import make_config, sum_detector
 
 # A run collects garbage hundreds of times. Leaving out the libraries loaded so
 # far makes the tests about four times faster and changes no result.
 gc.freeze()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def small_sum_detector():
+    """Few random units are enough to test the code of that stage."""
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sum_detector, "UNITS", 96)
+        patch.setattr(sum_detector, "SIZES", (48, 96, 160))
+        yield
 
 
 @pytest.fixture(scope="session")

@@ -16,7 +16,7 @@ Nothing is trained or changed, so this only adds measurements to a run.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -129,7 +129,9 @@ def _measure(
     return networks, types
 
 
-def _measure_all(run: FinishedRun, architecture: str, seed: int) -> dict[str, Rows]:
+def _measure_all(
+    run: FinishedRun, architecture: str, seed: int, models: Sequence[str] | None = None
+) -> dict[str, Rows]:
     arrays = {}
     for name, split in run.domains.items():
         arrays[f"test|{name}"] = split.x_test
@@ -137,7 +139,7 @@ def _measure_all(run: FinishedRun, architecture: str, seed: int) -> dict[str, Ro
     networks: Rows = []
     types: Rows = []
     for forgotten in run.domains:
-        for model in [ORIGINAL, *run.method_labels, RETRAINED]:
+        for model in models or [ORIGINAL, *run.method_labels, RETRAINED]:
             state = run.state(architecture, seed, forgotten, model)
             scores: dict[str, dict[str, np.ndarray]] = {"test": {}, "validation": {}}
             for key, output in run.predict(architecture, state, arrays).items():

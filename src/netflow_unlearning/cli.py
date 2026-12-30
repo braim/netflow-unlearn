@@ -19,6 +19,7 @@ from .presets import (
     MODEL_SCALES,
     MODES,
     describe,
+    left_out,
     make_config,
 )
 
@@ -27,6 +28,11 @@ REPORT_TABLES = [
     "summary_aggregated.csv",
     "all_efficiency.csv",
     "all_method_diagnostics.csv",
+]
+DETECTOR_COLUMNS = [
+    "architecture", "model", "f1_mean", "f1_vs_mlp_mean", "f1_vs_transformer_mean",
+    "recall_at_1%_mean", "recall_at_1%_vs_mlp_mean", "recall_at_1%_vs_transformer_mean",
+    "unseen_attack_recall_at_1%_mean", "false_alarm_rate_at_1%_mean",
 ]
 # Tables of the optional stages and the columns worth printing (all if empty).
 STAGE_REPORT_TABLES = {
@@ -39,6 +45,12 @@ STAGE_REPORT_TABLES = {
         "architecture", "method", "retained_abs_f1_gap", "forgotten_abs_f1_gap",
         "retained_js_divergence", "forgotten_js_divergence", "abs_mia_auc_gap",
     ],
+    "sum_detector/summary_aggregated.csv": DETECTOR_COLUMNS,
+    "sum_detector/departures_aggregated.csv": [
+        "leaving_flows_mean", "remaining_flows_mean", "departure_seconds_mean",
+        "rebuild_from_flows_seconds_mean",
+    ],
+    "separate_models/summary_aggregated.csv": DETECTOR_COLUMNS,
     "weight_tests/weight_tests_aggregated.csv": [
         "architecture", "method", "test", "setting", "changed_weights_fraction_mean",
         "retained_f1_mean", "share_of_lost_f1_recovered_mean",
@@ -118,6 +130,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     extras = _expand_extras(args.extras)
     print(describe(config, None if args.config else args.mode))
     print(f"Extras after the main run: {extras or 'none'}")
+    print("NOT included in this command:")
+    for item in left_out(config, extras, args.sequential):
+        print(f"  - {item}")
     if "weight-tests" in extras:
         from .weight_tests import default_methods
 
@@ -199,7 +214,8 @@ def _report_stage(path: Path, columns: list[str], max_rows: int) -> None:
             values="times_natural_difference",
         ).reset_index()
     if columns:
-        frame = frame[columns].rename(columns=lambda name: name.removesuffix("_mean"))
+        present = [column for column in columns if column in frame]  # a run may lack one model
+        frame = frame[present].rename(columns=lambda name: name.removesuffix("_mean"))
     limit = None if columns else max_rows
     print(frame.round(4).to_string(index=False, na_rep="-", max_rows=limit))
 
@@ -252,8 +268,8 @@ def _add_config_args(parser: argparse.ArgumentParser) -> None:
                         help="do not drop repeated (feature vector, label) rows")
     parser.add_argument("--device", choices=["auto", "cpu", "cuda", "mps"])
     parser.add_argument("--model-scale", choices=sorted(MODEL_SCALES), default="paper",
-                        help="model capacity preset: 'paper' reproduces published "
-                             "results; 'large' makes retraining costly")
+                        help="model size: 'paper' (default) is the small published "
+                             "size; 'large' has 46 to 141 times more weights")
     parser.add_argument("--save-predictions", action="store_true")
     parser.add_argument("--encoding", default="utf-8", help="CSV encoding")
     parser.add_argument("--smoke-root",

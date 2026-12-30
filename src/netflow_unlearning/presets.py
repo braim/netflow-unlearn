@@ -45,16 +45,15 @@ DEFAULT_OUTPUT_DIR = "artifacts/netflow_unlearning"
 
 # Optional stages that extend a finished run, cheapest first. The first two only
 # measure saved models, so they run by default; the others are opt-in.
-EXTRAS = ("false-alarms", "retrain-noise", "weight-tests", "random-deletion")
+EXTRAS = (
+    "false-alarms", "retrain-noise", "sum-detector", "separate-models", "weight-tests",
+    "random-deletion",
+)
 DEFAULT_EXTRAS = EXTRAS[:2]
 
 # "paper" reproduces the published 8.8k-17.0k-parameter models exactly.
-# "large" is a deliberately costlier capacity point: retraining it from
-# scratch is the thing approximate unlearning is supposed to be worth
-# avoiding, whereas the paper-scale models retrain in roughly a minute on a
-# single GPU (the exact complaint in both prior-venue reviews). Pick "large"
-# to make the retraining-cost baseline non-trivial; "paper" to reproduce the
-# existing results unchanged.
+# "large" (0.78M and 1.24M parameters) checks that the findings do not depend on
+# such small models. It is not expected to make retraining expensive here.
 MODEL_SCALES: dict[str, dict[str, object]] = {
     "paper": {
         "latent_dim": 32,
@@ -253,11 +252,46 @@ def make_config(
     return config
 
 
+def model_size(config: ExperimentConfig) -> str:
+    """Name of the preset that the model sizes match, or ``custom``."""
+
+    for name, sizes in MODEL_SCALES.items():
+        if all(getattr(config.models, key) == value for key, value in sizes.items()):
+            return name
+    return "custom"
+
+
+def left_out(
+    config: ExperimentConfig, extras: Sequence[str], sequential: bool
+) -> list[str]:
+    """What a run could include but does not, and how to add it.
+
+    Printed before every run, so that nothing is taken for done by mistake.
+    """
+
+    size = model_size(config)
+    missing = [f"{name} models (--model-scale {name})" for name in MODEL_SCALES if name != size]
+    missing += [f"{name} (--extras {name})" for name in EXTRAS if name not in extras]
+    if "random-deletion" in extras:
+        missing.append(
+            "the conversation control of random-deletion (afterwards: netflow-unlearn "
+            "extras RUN random-deletion --controls random class-matched conversations)"
+        )
+    if not sequential:
+        missing.append("departures in a row (--sequential)")
+    methods = [name for name in DEFAULT_METHODS if name not in config.unlearning.methods]
+    if methods:
+        missing.append(f"these methods: {', '.join(methods)}")
+    return missing
+
+
 def describe(config: ExperimentConfig, mode: str | None = None) -> str:
     lines = []
     if mode:
         lines.append(f"Mode: {mode}")
     lines += [
+        f"Model size: {model_size(config)} (MLP layers {config.models.mlp_hidden_dims}, "
+        f"Transformer {config.models.nft_layers} layers of width {config.models.nft_d_token})",
         f"Architectures: {config.models.architectures}",
         f"Datasets: {[dataset.name for dataset in config.data.datasets]}",
         f"Methods: {config.unlearning.methods}",

@@ -9,6 +9,7 @@ import torch
 
 from netflow_unlearning import make_config, sequential, unlearning
 from netflow_unlearning.cli import main
+from netflow_unlearning.separate_models import own_model
 from netflow_unlearning.stage import FinishedRun
 
 KEYS = ["architecture", "seed", "order", "method", "step"]
@@ -49,6 +50,19 @@ def sequence(finished, main_files):
 
 def _table(run_dir, name):
     return pd.read_csv(run_dir / "sequential" / f"{name}.csv", float_precision="round_trip")
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("architecture", ["mlp", "numerical_feature_transformer"])
+def test_separate_models_can_read_the_single_network_models(sequence, tmp_path, architecture):
+    """They are saved here and equal the ones that the other stage would train."""
+
+    run = FinishedRun.open(sequence, "cpu")
+    name = list(run.domains)[2]
+    read, cost = own_model(run, architecture, 42, name, tmp_path)
+    assert cost["source"] == "sequential stage" and cost["training_seconds"] > 0
+    trained, _ = own_model(run, architecture, 42, name, tmp_path, reuse=False)
+    assert all(torch.equal(value, trained[key]) for key, value in read.items())
 
 
 @pytest.mark.slow
