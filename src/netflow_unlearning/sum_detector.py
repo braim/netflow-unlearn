@@ -178,13 +178,11 @@ def detector_scores(
     ])
 
 
-def own_or_shared(
-    own: Mapping[str, np.ndarray], shared: Mapping[str, np.ndarray]
-) -> dict[str, np.ndarray]:
-    """Alarm if either detector finds a flow unusual, within one false-alarm budget.
+def any_alarm(*detectors: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """Alarm if any detector finds a flow unusual, within one false-alarm budget.
 
     A score becomes the number of the network's benign validation flows that
-    score at least as high. The detector with the smaller number decides.
+    score at least as high. The detector with the smallest number decides.
     """
 
     def higher_benign_flows(scores: Mapping[str, np.ndarray], part: str) -> np.ndarray:
@@ -192,10 +190,10 @@ def own_or_shared(
         return len(benign) - np.searchsorted(benign, scores[part], side="left")
 
     return {
-        part: -np.minimum(
-            higher_benign_flows(own, part), higher_benign_flows(shared, part)
+        part: -np.min(
+            [higher_benign_flows(scores, part) for scores in detectors], axis=0
         ).astype(np.float64)
-        for part in own
+        for part in detectors[0]
     }
 
 
@@ -295,7 +293,7 @@ def _one_draw(run: FinishedRun, seed: int) -> dict[str, Rows]:
         before = {name: scored_by(names, name) for name in names}
         after = {name: scored_by(staying, name) for name in names}
         own = {name: scored_by((name,), name) for name in names}
-        either = {name: own_or_shared(own[name], after[name]) for name in names}
+        either = {name: any_alarm(own[name], after[name]) for name in names}
         other_sizes = {
             f"{AFTER}-{units}-units": {name: scored_by(staying, name, units) for name in names}
             for units in SIZES if units != UNITS

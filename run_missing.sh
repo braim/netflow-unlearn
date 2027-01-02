@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Runs every experiment that still has no result, one after another (about two
-# days). EXPERIMENTS.md says what each one is for. On the DGX, inside tmux:
+# Runs every experiment that still has no result, one after another. EXPERIMENTS.md
+# says what each one is for and how long it takes. On the DGX, inside tmux:
 #
 #     bash run_missing.sh
 #
@@ -21,7 +21,7 @@ results=artifacts/netflow_unlearning
 big_run=$results/V2_2M
 log=$results/run_missing.log
 methods="retain_finetune retain_finetune_timed ssd_canonical dc_ssd scrub_r"
-steps=11
+steps=13
 step=0
 failed=""
 
@@ -55,6 +55,13 @@ pack() {  # Tables and the log. The models stay on the DGX.
   cp "$log" "$results/run_log.txt"
   tar -czf results_for_mac.tmp --exclude='*.pt' --exclude='*.npz' \
     -C "$results" run_log.txt $names && mv results_for_mac.tmp results_for_mac.tgz
+}
+
+missing() {  # Results on the list in EXPERIMENTS.md that do not exist yet.
+  local name file
+  while read -r name file; do
+    [ -e "$file" ] || echo "$name"
+  done < <(grep -E '^([a-f]|large)-[a-z0-9-]+ +artifacts/' EXPERIMENTS.md)
 }
 
 main_run() {  # NAME "STAGES" OPTIONS...
@@ -101,6 +108,15 @@ conversation_control() {
   netflow-unlearn extras "$big_run" random-deletion --controls random class-matched conversations
 }
 
+sisa() {  # RUNS...  A run that fails does not stop the others.
+  local name status=0
+  for name in "$@"; do
+    echo "--- $name"
+    netflow-unlearn extras "$results/$name" separate-models sisa || status=1
+  done
+  return $status
+}
+
 main() {
   command -v netflow-unlearn > /dev/null || stop "netflow-unlearn is not installed here."
   gpu_works || stop "no NVIDIA GPU here. Run this on the DGX, not on the Mac."
@@ -108,45 +124,42 @@ main() {
   if pgrep -f "bin/netflow-unlearn (run|extras|sequence)" > /dev/null; then
     stop "another netflow-unlearn command is running. Wait for it, or the timings are not valid."
   fi
-  python -c "import os, sys, netflow_unlearning.separate_models as m
-sys.exit(not os.path.samefile(m.__file__, 'src/netflow_unlearning/separate_models.py'))" 2> /dev/null ||
+  python -c "import os, sys, netflow_unlearning.sisa as m
+sys.exit(not os.path.samefile(m.__file__, 'src/netflow_unlearning/sisa.py'))" 2> /dev/null ||
     stop "netflow-unlearn does not use the new code in this folder. Unpack code_for_dgx.tgz again."
   [ -e "$big_run/completed.json" ] || stop "the finished run $big_run is not here."
 
   exec > >(tee -a "$log") 2>&1
   trap 'stop "by you. Start it again at any time."' INT
+  local todo=$(missing | xargs)
+  echo "Still to run: ${todo:-nothing}"
+  echo "Everything else has a result and is skipped."
   echo "Checking that the datasets are the ones of $big_run (a few minutes)"
   python -c "from netflow_unlearning.stage import FinishedRun; FinishedRun.open('$big_run').prepared" ||
     stop "the datasets are missing, or differ from those of $big_run."
 
-  experiment "sums detector and one model per network, about 1 hour" \
+  experiment "sums detector and one model per network" \
     netflow-unlearn extras "$big_run" sum-detector separate-models
   for epochs in 1 2 5; do
-    experiment "short retraining, $epochs of 20 epochs, 1 to 3 hours" short_retraining "$epochs"
+    experiment "short retraining, $epochs of 20 epochs" short_retraining "$epochs"
   done
-  experiment "conversation control, about 9 hours" conversation_control
-  experiment "large models, about 5 to 8 hours" \
+  experiment "conversation control" conversation_control
+  experiment "large models" \
     main_run large_250K "false-alarms retrain-noise sum-detector" \
     --mode full --model-scale large --sample-rows 250000 --data-dir datasets \
     --methods $methods --ssd-alpha-sweep 2 --scrub-lr-sweep
   for number in 1 2 3 4 5; do
-    experiment "new data split $number of 5, about 5 to 6 hours" new_split "$number"
+    experiment "new data split $number of 5" new_split "$number"
   done
+  experiment "SISA on the 2M run and the five splits, about 40 minutes" \
+    sisa V2_2M split_{1..5}
+  experiment "one model per network and SISA with the large models, about 1.5 hours" \
+    sisa large_250K
 
   echo
-  echo "=== Result files"
-  local name file missing=0
-  while read -r name file; do
-    if [ -e "$file" ]; then
-      echo "run      $name"
-    else
-      echo "NOT RUN  $name"
-      missing=$((missing + 1))
-    fi
-  done < <(grep -E '^([a-e]|large)-[a-z0-9-]+ +artifacts/' EXPERIMENTS.md)
-  echo
-  if [ -n "$failed" ] || [ "$missing" -gt 0 ]; then
-    stop "$missing results are missing (failed steps:${failed:- none}). Start this again once. If it happens again, give Claude results_for_mac.tgz"
+  todo=$(missing | xargs)
+  if [ -n "$failed$todo" ]; then
+    stop "not everything worked. Missing results: ${todo:-none}. Failed steps:${failed:- none}. Start this again once. If it happens again, give Claude results_for_mac.tgz"
   fi
   echo "ALL DONE. Now give Claude the file results_for_mac.tgz"
 }

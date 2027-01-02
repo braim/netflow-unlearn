@@ -59,7 +59,7 @@ netflow-unlearn report artifacts/netflow_unlearning/run_YYYYMMDDTHHMMSSZ
 
 ### Extra measurements and controls
 
-Six optional stages extend a finished run. They read its saved models, write only to their own folder inside the run, and never change the main results. Two run automatically after `netflow-unlearn run`; the other four are off until you ask for them.
+Seven optional stages extend a finished run. They read its saved models, write only to their own folder inside the run, and never change the main results. Two run automatically after `netflow-unlearn run`; the other five are off until you ask for them.
 
 | name | question it answers | default | extra time* | look at first |
 |---|---|---|---|---|
@@ -67,6 +67,7 @@ Six optional stages extend a finished run. They read its saved models, write onl
 | `retrain-noise` | Is a method further from retraining than two retrainings are from each other? | on | minutes | `retrain_noise/method_vs_noise.csv` |
 | `sum-detector` | What does a detector cost that a network can leave exactly? | off | 0.5–1 h | `sum_detector/summary_aggregated.csv` |
 | `separate-models` | Would one model per network do just as well? | off | minutes after the sequential stage, otherwise ~0.5 h per seed | `separate_models/summary_aggregated.csv` |
+| `sisa` | What if the networks' own models vote together (SISA)? | off | minutes after `separate-models`, otherwise as long | `sisa/summary_aggregated.csv` |
 | `weight-tests` | Why does dampening weights hurt the networks that stay? | off | 1–2 h | `weight_tests/weight_tests_aggregated.csv` |
 | `random-deletion` | Is deleting a whole network harder than deleting as many random flows? | off | ~17 h | `random_deletion/whole_vs_control_aggregated.csv` |
 
@@ -91,6 +92,8 @@ Or choose them up front with `netflow-unlearn run --mode full --extras all` (or 
 Two limits: a table is not anonymous, and whoever holds the total from before and after a departure can compute the table of the network that left.
 
 **`separate-models`.** If every network had a model of its own, a network could leave by deleting it, and nothing would have to be unlearned. This stage shows where a shared model is worth its trouble. In the row `own-model-only`, every network is watched by a model trained on its own flows alone, with the same recipe and initial weights. The columns are those of `sum-detector`; `unseen_attack_recall` and `by_network_aggregated.csv` say the most. The models are read from `sequential/` if that stage has run, and trained here otherwise (`training.csv` says which).
+
+**`sisa`.** SISA (Bourtoule et al., IEEE S&P 2021) trains one model on each shard of the data and lets the models vote. Here every network is a shard, so a network leaves by deleting its model and nothing is trained again. The models are those of `separate-models`. `sisa` averages their class probabilities and is the result to quote. `sisa-majority` needs most models to raise an alarm. In `sisa-any-alarm` one is enough, within one false-alarm budget that each network sets on its own benign flows; it has no usual cutoff, so no F1, and it is not part of the SISA paper. `sisa-all-networks` is the vote before a departure and `own-model-only` is no vote. The columns are those of `sum-detector`, and `by_group.csv` has every possible set of networks.
 
 **`weight-tests`.** Runs on DC-SSD and on canonical SSD at the same threshold. `shuffled` dampens equally many weights, equally strongly, but randomly chosen ones. `protect_shared` leaves alone the chosen weights that matter most to the remaining networks; compare it with `protect_random`, which spares equally many random ones. `restore_layer` puts back one layer at a time. Always read recovered F1 next to `forgotten_js_from_retrained`: recovery that only undoes the deletion explains nothing.
 
@@ -156,14 +159,15 @@ result_dir = run_experiment(config)
 | `evaluation.py` | 7. Utility, counterfactual similarity, membership audits |
 | `resources.py` | 8. Resource monitoring |
 | `experiment.py` | 9. Full leave-one-domain-out orchestration (`run_experiment`) |
-| `stage.py` | not in the notebook, like the next eight: shared parts of the optional stages |
+| `stage.py` | not in the notebook, like the next nine: shared parts of the optional stages |
 | `false_alarms.py` | attacks caught at a fixed false-alarm rate |
 | `retrain_noise.py` | differences between retrained models |
 | `sum_detector.py` | a detector that a network can leave exactly |
 | `separate_models.py` | one model per network instead of a shared one |
+| `sisa.py` | the networks' own models vote together |
 | `weight_tests.py` | why dampening weights hurts |
 | `random_deletion.py` | whole-network deletion versus random deletions |
-| `extras.py` | runs the six stages above (`run_extras`) |
+| `extras.py` | runs the seven stages above (`run_extras`) |
 | `sequential.py` | deletions that arrive one after another (`run_sequential`) |
 | `synthetic.py` | 10. Tiny synthetic domains for the smoke test |
 | `presets.py` | 11. "Edit the run here" — smoke / quick / full configs |

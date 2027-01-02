@@ -18,9 +18,9 @@ from netflow_unlearning.sum_detector import (
     RandomFeatures,
     Table,
     add_up,
+    any_alarm,
     build_table,
     detector_scores,
-    own_or_shared,
     solve_detector,
 )
 
@@ -89,17 +89,19 @@ def test_tables_too_large_for_exact_numbers_are_refused():
         table(2.0**52) + table(2.0**52)
 
 
-def test_own_or_shared_keeps_one_false_alarm_budget():
+def test_any_alarm_keeps_one_false_alarm_budget():
     rng = np.random.default_rng(0)
-    own, shared = (
+    detectors = [
         {"validation": rng.normal(size=1000), "test": np.array(test)}
-        for test in ([9.0, 0.0, 0.0], [0.0, 9.0, 0.0])
-    )
-    either = own_or_shared(own, shared)
-    for rate in (0.05, 0.01):
-        cutoff = cutoff_for_rate(either["validation"], rate)
-        assert np.mean(either["validation"] > cutoff) <= rate
-        assert list(either["test"] > cutoff) == [True, True, False]
+        for test in ([9.0, 0.0, 0.0, 0.0], [0.0, 9.0, 0.0, 0.0], [0.0, 0.0, 9.0, 0.0])
+    ]
+    for count in (1, 2, 3):
+        combined = any_alarm(*detectors[:count])
+        for rate in (0.05, 0.01):
+            cutoff = cutoff_for_rate(combined["validation"], rate)
+            assert 0 < np.mean(combined["validation"] > cutoff) <= rate
+            found = [number < count for number in range(4)]
+            assert list(combined["test"] > cutoff) == found
 
 
 def test_unseen_attacks_are_those_missing_from_the_own_training_flows():

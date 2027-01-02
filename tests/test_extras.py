@@ -11,6 +11,7 @@ from netflow_unlearning import extras, false_alarms, weight_tests
 from netflow_unlearning.cli import main
 from netflow_unlearning.data import DomainSplit, _attack_names
 from netflow_unlearning.experiment import _scenario_seed
+from netflow_unlearning.presets import EXTRAS
 from netflow_unlearning.random_deletion import (
     CONTROLS,
     DELETED,
@@ -188,9 +189,10 @@ def test_a_run_prints_its_model_size_and_what_it_leaves_out(capsys):
 
     before, missing = printed()
     assert "Model size: paper" in before
-    assert len(missing) == 6
+    assert len(missing) == 7
     for option in ("--model-scale large", "--extras sum-detector", "--extras separate-models",
-                   "--extras weight-tests", "--extras random-deletion", "--sequential"):
+                   "--extras sisa", "--extras weight-tests", "--extras random-deletion",
+                   "--sequential"):
         assert any(f"({option})" in line for line in missing)
 
     before, missing = printed(
@@ -369,7 +371,7 @@ def test_timed_finetuning_is_reproducible_and_continues_the_plain_one(finished):
 @pytest.mark.slow
 def test_finished_stages_are_kept_and_interrupted_ones_continue(finished, results, capsys):
     assert main(["extras", str(finished), "all"]) == 0
-    assert capsys.readouterr().out.count("already complete, skipped") == 6
+    assert capsys.readouterr().out.count("already complete, skipped") == len(EXTRAS)
     assert main(["report", str(finished)]) == 0
 
     before = results("random_deletion/by_deletion")

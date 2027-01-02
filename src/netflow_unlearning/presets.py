@@ -46,7 +46,7 @@ DEFAULT_OUTPUT_DIR = "artifacts/netflow_unlearning"
 # Optional stages that extend a finished run, cheapest first. The first two only
 # measure saved models, so they run by default; the others are opt-in.
 EXTRAS = (
-    "false-alarms", "retrain-noise", "sum-detector", "separate-models", "weight-tests",
+    "false-alarms", "retrain-noise", "sum-detector", "separate-models", "sisa", "weight-tests",
     "random-deletion",
 )
 DEFAULT_EXTRAS = EXTRAS[:2]

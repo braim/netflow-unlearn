@@ -11,6 +11,7 @@ from .presets import DEFAULT_EXTRAS, EXTRAS
 from .random_deletion import run_random_deletion
 from .retrain_noise import run_retrain_noise
 from .separate_models import run_separate_models
+from .sisa import run_sisa
 from .stage import FinishedRun
 from .sum_detector import run_sum_detector
 from .weight_tests import run_weight_tests
@@ -40,6 +41,7 @@ def run_extras(
         "retrain-noise": lambda: run_retrain_noise(run),
         "sum-detector": lambda: run_sum_detector(run),
         "separate-models": lambda: run_separate_models(run),
+        "sisa": lambda: run_sisa(run),
         "weight-tests": lambda: run_weight_tests(run),
         "random-deletion": lambda: run_random_deletion(
             run, controls=controls, methods=methods
